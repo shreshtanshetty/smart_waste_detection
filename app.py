@@ -1,53 +1,52 @@
 import os
-from pathlib import Path
-from uuid import uuid4
+from datetime import datetime, timedelta, timezone
 
-from flask import Flask, jsonify, request
-from werkzeug.utils import secure_filename
-
+import requests
+from flask import Flask, request
 
 app = Flask(__name__)
-UPLOAD_FOLDER = Path(__file__).parent / "uploads"
-app.config["UPLOAD_FOLDER"] = str(UPLOAD_FOLDER)
+
+# Set these in Render > Environment. Never type them in this file.
+BOT_TOKEN = os.environ["BOT_TOKEN"]
+CHAT_ID = os.environ["CHAT_ID"]
+API_KEY = os.environ["API_KEY"]  # your own password for the server
+
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 @app.get("/")
-def index():
-    return jsonify(
-        service="SmartBridge dummy upload API",
-        endpoints={
-            "health": "GET /health",
-            "upload": "POST /upload (multipart/form-data, field: file)",
-        },
-    )
+def home():
+    return "Server is running"
 
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok")
+    return {"status": "ok"}
 
 
-@app.post("/upload")
-def upload():
-    uploaded_file = request.files.get("file")
-    if uploaded_file is None:
-        return jsonify(error="Missing file. Send it as multipart/form-data in the 'file' field."), 400
+@app.post("/alert")
+def alert():
+    if request.headers.get("X-API-Key") != API_KEY:
+        return {"error": "wrong key"}, 401
 
-    filename = secure_filename(uploaded_file.filename or "")
-    if not filename:
-        return jsonify(error="The uploaded file must have a filename."), 400
+    photo = request.files.get("photo")
+    if photo is None:
+        return {"error": "no photo"}, 400
 
-    stored_filename = f"{uuid4().hex}_{filename}"
-    UPLOAD_FOLDER.mkdir(parents=True, exist_ok=True)
-    uploaded_file.save(UPLOAD_FOLDER / stored_filename)
+    time_now = datetime.now(IST).strftime("%d-%m-%Y %I:%M:%S %p")
+    caption = f"Possible plastic throwing detected\nDate and time: {time_now}"
 
-    return jsonify(
-        message="File uploaded successfully",
-        filename=filename,
-        stored_filename=stored_filename,
-    ), 201
+    try:
+        reply = requests.post(
+            f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto",
+            data={"chat_id": CHAT_ID, "caption": caption},
+            files={"photo": (photo.filename or "alert.jpg", photo.stream)},
+            timeout=30,
+        )
+    except requests.RequestException:
+        return {"error": "could not reach Telegram"}, 502
 
+    if not reply.ok:
+        return {"error": reply.json().get("description", "Telegram error")}, 502
 
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "5000"))
-    app.run(host="0.0.0.0", port=port)
+    return {"status": "sent"}
